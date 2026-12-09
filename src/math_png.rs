@@ -37,7 +37,9 @@ fn render_math_latex_to_png_inner(
     latex: &str,
     display: bool,
 ) -> Result<Vec<u8>, crate::DocGenError> {
-    let typst_math = crate::latex_to_typst::latex_to_typst_math(latex);
+    let typst_math = crate::latex_to_typst::sanitize_typst_math(
+        &crate::latex_to_typst::latex_to_typst_math(latex),
+    );
     let math_body = if display {
         format!("$ {typst_math} $")
     } else {

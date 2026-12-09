@@ -4,6 +4,38 @@ pub fn latex_to_typst_math(latex: &str) -> String {
     Translator::new(latex).translate()
 }
 
+/// Neutralize characters that would let converted math escape the `$ ... $`
+/// wrapper in Typst source. A raw `$` ends math mode, and `#` starts code
+/// mode (the converter itself only ever emits `#h(1em)` / `#h(2em)` spacing
+/// calls, which are preserved). The converter passes unknown input
+/// characters ($, #) through verbatim and maps `\$` to `\$` and `\#` to
+/// `#`, so all of those shapes are stripped here. Legit converter output
+/// (frac(...), sqrt(...), Greek names, operators) contains neither `$` nor
+/// a bare `#` and survives unchanged.
+pub(crate) fn sanitize_typst_math(math: &str) -> String {
+    const PRESERVED_CODE: [&str; 2] = ["#h(1em)", "#h(2em)"];
+    let chars: Vec<char> = math.chars().collect();
+    let mut out = String::with_capacity(math.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let rest: String = chars[i..].iter().take(8).collect();
+        if let Some(kept) = PRESERVED_CODE.iter().find(|p| rest.starts_with(**p)) {
+            out.push_str(kept);
+            i += kept.len();
+            continue;
+        }
+        match chars[i] {
+            '#' | '$' => i += 1,
+            '\\' if i + 1 < chars.len() && chars[i + 1] == '$' => i += 2,
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 struct Translator {
     chars: Vec<char>,
     pos: usize,
