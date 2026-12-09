@@ -80,9 +80,12 @@ fn emit_block(
             out.push(' ');
             out.push_str(&escape_typst(text));
             if let Some(a) = anchor {
-                out.push_str(" <");
-                out.push_str(a);
-                out.push('>');
+                let label = sanitize_typst_label(a);
+                if !label.is_empty() {
+                    out.push_str(" <");
+                    out.push_str(&label);
+                    out.push('>');
+                }
             }
             out.push_str("\n\n");
         }
@@ -125,11 +128,12 @@ fn emit_block(
             } else {
                 text.clone()
             };
-            let escaped_body = body.replace('\\', "\\\\").replace('"', "\\\"");
+            let escaped_body = escape_typst_string_literal(&body);
             let raw_call = match language {
                 Some(lang) => format!(
                     "#raw(block: true, lang: \"{}\", \"{}\")",
-                    lang, escaped_body
+                    escape_typst_string_literal(lang),
+                    escaped_body
                 ),
                 None => format!("#raw(block: true, \"{}\")", escaped_body),
             };
@@ -280,7 +284,9 @@ fn emit_block(
             }
         }
         Block::Math { display, latex } => {
-            let typst_math = crate::latex_to_typst::latex_to_typst_math(latex);
+            let typst_math = crate::latex_to_typst::sanitize_typst_math(
+                &crate::latex_to_typst::latex_to_typst_math(latex),
+            );
             if *display {
                 out.push_str(&format!("$ {typst_math} $\n\n"));
             } else {
@@ -417,10 +423,11 @@ fn md_to_typst_inline(text: &str) -> String {
                     ..
                 } => {
                     let is_auto = matches!(link_type, LinkType::Autolink | LinkType::Email);
+                    let dest = escape_typst_string_literal(&dest_url);
                     if is_auto {
-                        out.push_str(&format!("#link(\"{}\")", dest_url));
+                        out.push_str(&format!("#link(\"{}\")", dest));
                     } else {
-                        out.push_str(&format!("#link(\"{}\")[", dest_url));
+                        out.push_str(&format!("#link(\"{}\")[", dest));
                     }
                     link_is_autolink_stack.push(is_auto);
                 }
@@ -451,8 +458,10 @@ fn md_to_typst_inline(text: &str) -> String {
                 out.push_str(&escape_typst_inline(&t));
             }
             Event::Code(t) => {
+                // A backtick in the content would close the raw span early
+                // and let the rest parse as markup; neutralize it.
                 out.push('`');
-                out.push_str(&t);
+                out.push_str(&t.replace('`', "'"));
                 out.push('`');
             }
             Event::SoftBreak => {
@@ -469,6 +478,35 @@ fn md_to_typst_inline(text: &str) -> String {
     }
 
     out
+}
+
+/// Escape a value for interpolation inside a double-quoted Typst string
+/// literal. Backslash and quote are backslash-escaped; newline, CR, and tab
+/// use their backslash forms; other control characters use `\u{...}`.
+fn escape_typst_string_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Keep only Typst label-safe characters (letters, digits, underscore,
+/// hyphen) from a heading anchor. Anything else — spaces, `<`, `>`, quotes,
+/// `#` — is stripped so the anchor cannot break out of the `<...>` label.
+fn sanitize_typst_label(anchor: &str) -> String {
+    anchor
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+        .collect()
 }
 
 /// Escape Typst special characters in plain text intended for block-level use
@@ -1314,6 +1352,140 @@ mod tests {
         assert!(
             !out.contains("= \n"),
             "empty title must not emit a bare `= ` heading"
+        );
+    }
+
+    // ── G44 — #raw lang/body string literals are escaped ─────────────────────
+
+    #[test]
+    fn code_block_lang_and_body_string_literals_are_escaped() {
+        let doc = doc_with_blocks(vec![Block::Code {
+            language: Some("a\"b\\c\nd\te".to_string()),
+            text: "x\"y\\z\nw".to_string(),
+            show_line_numbers: false,
+            caption: None,
+            highlight_lines: vec![],
+        }]);
+        let out = json_to_typst(&doc).source;
+        let line = out.lines().find(|l| l.contains("#raw")).expect("raw line");
+        assert!(
+            line.contains(r#"lang: "a\"b\\c\nd\te""#),
+            "lang must stay inside the literal, got: {}",
+            line
+        );
+        assert!(
+            line.contains(r#""x\"y\\z\nw""#),
+            "body must stay inside the literal, got: {}",
+            line
+        );
+        assert!(
+            !line.contains("lang: \"a\"b"),
+            "unescaped lang quote must not break out: {}",
+            line
+        );
+    }
+
+    // ── G45 — #link dest_url with quote breakout stays in the literal ────────
+
+    #[test]
+    fn hyperlink_dest_url_quote_cannot_break_out_of_link_literal() {
+        let doc = doc_with_blocks(vec![Block::Paragraph {
+            text: "[x](<https://example.com/a\"breakout>)".to_string(),
+            align: None,
+        }]);
+        let out = json_to_typst(&doc).source;
+        assert!(
+            out.contains(r#"#link("https://example.com/a\"breakout")[x]"#),
+            "dest_url quote must be escaped: {}",
+            trim(&out)
+        );
+        assert!(
+            !out.contains(r#"#link("https://example.com/a"breakout")"#),
+            "raw dest_url must not appear: {}",
+            trim(&out)
+        );
+    }
+
+    // ── G46 — Heading anchor sanitized to label-safe characters ──────────────
+
+    #[test]
+    fn heading_anchor_is_sanitized_to_label_safe_chars() {
+        let doc = doc_with_blocks(vec![Block::Heading {
+            level: 2,
+            text: "Intro".to_string(),
+            anchor: Some("my anchor > <x> #tag \"q\"".to_string()),
+        }]);
+        let out = json_to_typst(&doc).source;
+        assert!(
+            out.contains("== Intro <myanchorxtagq>"),
+            "anchor must be stripped to label-safe chars: {}",
+            trim(&out)
+        );
+        assert!(!out.contains("my anchor"), "raw anchor must not appear");
+
+        let doc = doc_with_blocks(vec![Block::Heading {
+            level: 2,
+            text: "Intro".to_string(),
+            anchor: Some(" >#\" ".to_string()),
+        }]);
+        let out = json_to_typst(&doc).source;
+        let heading_line = out.lines().find(|l| l.contains("Intro")).expect("heading");
+        assert_eq!(
+            heading_line, "== Intro",
+            "empty sanitized anchor emits no label"
+        );
+    }
+
+    // ── G47 — Math content cannot exit math mode via $ or # ──────────────────
+
+    #[test]
+    fn math_dollar_and_hash_cannot_exit_math_mode() {
+        let doc = doc_with_blocks(vec![Block::Math {
+            display: true,
+            latex: r"x $ #eval(1) \# \$ \frac{1}{2} \alpha".to_string(),
+        }]);
+        let out = json_to_typst(&doc).source;
+        let dollars = out.matches('$').count();
+        assert_eq!(
+            dollars,
+            2,
+            "only the two delimiters may remain: {}",
+            trim(&out)
+        );
+        assert!(
+            !out.contains("#eval"),
+            "# code must not survive: {}",
+            trim(&out)
+        );
+        assert!(
+            out.contains("frac(1, 2)"),
+            "legit fraction must survive: {}",
+            trim(&out)
+        );
+        assert!(
+            out.contains("alpha"),
+            "legit Greek must survive: {}",
+            trim(&out)
+        );
+    }
+
+    // ── G48 — Inline code backtick cannot break out of the raw span ──────────
+
+    #[test]
+    fn inline_code_backtick_is_neutralized() {
+        let doc = doc_with_blocks(vec![Block::Paragraph {
+            text: "Use ``a`b #stillcode`` here.".to_string(),
+            align: None,
+        }]);
+        let out = json_to_typst(&doc).source;
+        assert!(
+            out.contains("`a'b #stillcode`"),
+            "backtick in code content must be neutralized: {}",
+            trim(&out)
+        );
+        assert!(
+            !out.contains("`a`b"),
+            "raw backtick breakout must not appear"
         );
     }
 }

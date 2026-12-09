@@ -507,9 +507,13 @@ pub fn build_docx_bytes(doc: &Document) -> Result<Vec<u8>, DocGenError> {
                     if sp.code {
                         r = r.fonts(RunFonts::new().ascii("Consolas"));
                     }
-                    if let Some(url) = &sp.hyperlink {
+                    if let Some(url) = sp
+                        .hyperlink
+                        .as_deref()
+                        .and_then(md_render::allowed_external_hyperlink)
+                    {
                         let run = r.color("0563C1").underline("single");
-                        let link = docx_rs::Hyperlink::new(url, docx_rs::HyperlinkType::External)
+                        let link = docx_rs::Hyperlink::new(&url, docx_rs::HyperlinkType::External)
                             .add_run(run);
                         p = p.add_hyperlink(link);
                     } else {
