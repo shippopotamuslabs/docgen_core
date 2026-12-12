@@ -9,8 +9,8 @@ TARGET_ARCH="aarch64-linux-android"
 # Resolve paths
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-KOTLIN_OUT_DIR="$PROJECT_ROOT/core/docgen/src/main/kotlin"
-JNI_OUT_DIR="$PROJECT_ROOT/core/docgen/src/main/jniLibs/$ANDROID_ABI"
+KOTLIN_OUT_DIR="$PROJECT_ROOT/core/infrastructure/docgen/src/main/kotlin"
+JNI_OUT_DIR="$PROJECT_ROOT/core/infrastructure/docgen/src/main/jniLibs/$ANDROID_ABI"
 LIB_PATH="$SCRIPT_DIR/target/$TARGET_ARCH/release/libdocgen_core.so"
 BINDGEN="$SCRIPT_DIR/target/release/uniffi-bindgen"
 
